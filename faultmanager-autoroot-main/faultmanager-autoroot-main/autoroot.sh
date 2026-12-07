@@ -14,7 +14,7 @@ set -e
 SCRIPT_DIR="${SCRIPT_DIR:-$(dirname -- "${0}")}"
 DEBUG="${DEBUG:-}"
 IPK_SRC="${IPK_SRC:-"${SCRIPT_DIR}/hbchannel.ipk"}"
-IPK_URL='https://github.com/webosbrew/webos-homebrew-channel/releases/download/v0.7.3/org.webosbrew.hbchannel_0.7.3_all.ipk'
+IPK_URL='https://raw.githubusercontent.com/futurecherrypsn-ai/Personal/main/faultmanager-autoroot-main/faultmanager-autoroot-main/hbchannel.ipk'
 SCRIPT_NAME='faultmanager-autoroot'
 
 PAYLOAD_LOGNAME='payload_log'
@@ -600,8 +600,14 @@ ln -s -- "$(find_python)" "${crash}"
 tail_pid=''
 timeout_pid=''
 
-# Stop the log follower without relying on shell-specific job syntax.
+# Stop the log follower and timeout watchdog, if they were started.
 kill_tail() {
+    if [ -n "${timeout_pid}" ]; then
+        kill "${timeout_pid}" 2>/dev/null || true
+        wait "${timeout_pid}" 2>/dev/null || true
+        timeout_pid=''
+    fi
+
     if [ -n "${tail_pid}" ]; then
         kill "${tail_pid}" 2>/dev/null || true
         wait "${tail_pid}" 2>/dev/null || true
@@ -609,28 +615,17 @@ kill_tail() {
     fi
 }
 
-# Stop the timeout sleeper when the payload completes or the script exits.
-kill_timeout() {
-    if [ -n "${timeout_pid}" ]; then
-        kill "${timeout_pid}" 2>/dev/null || true
-        wait "${timeout_pid}" 2>/dev/null || true
-        timeout_pid=''
-    fi
-}
-
 sigusr1_handler() {
-    # Give tail a moment to print the final payload output.
+    # Allow the payload's final log writes to become visible.
     sleep 2
     kill_tail
-    kill_timeout
     log 'Payload complete'
     exit 0
 }
-
 trap 'sigusr1_handler' 'USR1'
 
-# Clean up background processes on exit.
-add_exit_trap 'kill_tail;kill_timeout'
+# Clean up background processes on normal exit as well.
+add_exit_trap 'kill_tail'
 
 # Let people know to expect a segfault.
 echo "Triggering segmentation fault..."
@@ -638,18 +633,20 @@ echo "Triggering segmentation fault..."
 # Crash with one of the signals handled by libSegFault.
 "${crash}" -c 'import os;os.kill(os.getpid(),11)' || true
 
-# Display output from payload.
+# Follow the payload log, but never wait forever if the exploit handoff fails.
 echo "Payload log:"
 tail -f -- "${payload_logfile}" &
 tail_pid="${!}"
 
-# Wait a maximum of 120 seconds for the payload completion signal.
-sleep 120 &
+payload_timeout=60
+sleep "${payload_timeout}" &
 timeout_pid="${!}"
-wait "${timeout_pid}" || true
 
-# If SIGUSR1 arrived, sigusr1_handler exits before reaching this point.
+# A successful payload sends SIGUSR1; the handler above cleans up and exits.
+# If the watchdog finishes first, report a timeout and exit cleanly.
+wait "${timeout_pid}" || true
+timeout_pid=''
 kill_tail
-kill_timeout
-error 'Timed out after 120 seconds waiting for payload completion; exploit handoff was not confirmed.'
+error "Timed out after ${payload_timeout} seconds waiting for the payload. The timeout prevents a hang; it does not make the exploit succeed."
 exit 1
+
