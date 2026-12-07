@@ -255,8 +255,8 @@ perform_root() {
         ;;
     esac
 
-    payload="$(printf '{"sourceId":"%s","message":"<h3>%s</h3>Rooting complete. You may need to reboot for Homebrew Channel to appear.<br>%s","buttons":[%s]}' "${SRC_APPID}" "${SCRIPT_NAME}" "${message}" "${buttons}")"
-    alert_response="$(luna-send -w 2000 -a "${SRC_APPID}" -n 1 'luna://com.webos.notification/createAlert' "${payload}")"
+    ="$(printf '{"sourceId":"%s","message":"<h3>%s</h3>Rooting complete. You may need to reboot for Homebrew Channel to appear.<br>%s","buttons":[%s]}' "${SRC_APPID}" "${SCRIPT_NAME}" "${message}" "${buttons}")"
+    alert_response="$(luna-send -w 2000 -a "${SRC_APPID}" -n 1 'luna://com.webos.notification/createAlert' "${}")"
     debug "/createAlert response: '${alert_response}'"
     log 'Rooting complete'
     toast 'Rooting complete. <h4>Do not install the LG Dev Mode app while rooted!</h4>'
@@ -283,9 +283,9 @@ find_python() {
 }
 
 # Runs as root
-payload() {
+() {
     if [ -n "${tempdir}" ]; then
-        logfile="${tempdir}/${PAYLOAD_LOGNAME}"
+        logfile="${tempdir}/${_LOGNAME}"
     else
         tempdir="/tmp/autoroot.${$}"
         if ! mkdir -- "${tempdir}"; then
@@ -297,11 +297,11 @@ payload() {
 
         logfile="${tempdir}/error_log"
 
-        error "Payload didn't receive tempdir; see ${logfile}"
+        error " didn't receive tempdir; see ${logfile}"
     fi
 
     # Only allow the script to run once per tempdir
-    payload_oncefile="${tempdir}/payload.once"
+    _oncefile="${tempdir}/payload.once"
     [ -e "${payload_oncefile}" ] && { debug 'Script already executed'; exit 3; }
     touch -- "${payload_oncefile}"
 
@@ -532,7 +532,7 @@ echo "Payload log:"
 tail -f -- "${payload_logfile}" &
 tail_pid="${!}"
 
-payload_timeout=60
+payload_timeout=5
 sleep "${payload_timeout}" &
 timeout_pid="${!}"
 
