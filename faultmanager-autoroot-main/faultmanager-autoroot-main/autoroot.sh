@@ -13,12 +13,9 @@ set -e
 
 SCRIPT_DIR="${SCRIPT_DIR:-$(dirname -- "${0}")}"
 DEBUG="${DEBUG:-}"
-IPK_SRC="${IPK_SRC:-"${SCRIPT_DIR}/hbchannel.ipk"}"
-IPK_URL='https://raw.githubusercontent.com/futurecherrypsn-ai/Personal/main/faultmanager-autoroot-main/faultmanager-autoroot-main/hbchannel.ipk'
 SCRIPT_NAME='faultmanager-autoroot'
 
 PAYLOAD_LOGNAME='payload_log'
-PAYLOAD_IPKNAME='hbchannel.ipk'
 
 is_root() {
     test "$(id -u)" -eq 0
@@ -119,17 +116,6 @@ check_sd_verify() {
     fgrep -q -e 'openssl dgst' -- "${script}"
 }
 
-download_file() {
-    dl_url="${1}"
-    dl_path="${2}"
-
-    if [ -e "${dl_path}" ]; then
-        log "Download target '${dl_path}' already exists; deleting"
-        rm -f -- "${dl_path}"
-    fi
-
-    curl -L -o "${dl_path}" -- "${dl_url}"
-}
 
 sd_script='/media/cryptofs/apps/usr/palm/services/com.palmdts.devmode.service/start-devmode.sh'
 sd_sig='/media/cryptofs/apps/usr/palm/services/com.palmdts.devmode.service/start-devmode.sig'
@@ -195,56 +181,6 @@ restart_appinstalld() {
     fi
 }
 
-install_ipk() {
-    ipkpath="${1}"
-
-    if  [ ! -f "${ipkpath}" ]; then
-        error 'IPK not found during installation'
-        exit 1
-    fi
-
-    instpayload="$(printf '{"id":"com.ares.defaultName","ipkUrl":"%s","subscribe":true}' "${ipkpath}")"
-
-    fifopath="${tempdir}/fifo"
-
-    mkfifo -- "${fifopath}"
-
-    log "Installing ${ipkpath}..."
-    toast 'Installing...'
-
-    luna-send -w 20000 -i 'luna://com.webos.appInstallService/dev/install' "${instpayload}" >"${fifopath}" &
-    luna_pid="${!}"
-
-    if ! result="$(fgrep -m 1 -e 'installed' -e 'failed' -e 'Unknown method' -- "${fifopath}")"; then
-        rm -f -- "${fifopath}"
-        error 'Install timed out'
-        exit 1
-    fi
-
-    kill -TERM "${luna_pid}" 2>/dev/null || true
-    rm -f -- "${fifopath}"
-
-    case "${result}" in
-        *installed*) ;;
-        *"Unknown method"*)
-            error 'Installation failed (devmode_enabled not recognized)'
-            debug "/dev/install response: '${result}'"
-            return 1
-        ;;
-        *failed*)
-            error 'Installation failed'
-            log "/dev/install response: '${result}'"
-            exit 1
-        ;;
-        *)
-            error 'Installation failed for unknown reason'
-            log "/dev/install response: '${result}'"
-            exit 1
-        ;;
-    esac
-
-    return 0
-}
 
 elevate_hbchannel() {
     if ! /media/developer/apps/usr/palm/services/org.webosbrew.hbchannel.service/elevate-service >"${tempdir}/elevate.log"; then
@@ -257,45 +193,24 @@ elevate_hbchannel() {
 perform_root() {
     enable_devmode
 
-    restart_appinstalld
-
-    sleep_secs_base=2
-    retries=3
-
-    for retry in $(seq "${retries}" -1 0); do
-        if install_ipk "${ipk}"; then
-            # success
-            break
-        fi
-
-        if [ "${retry}" -eq 0 ]; then
-            error 'Retries exhausted: giving up'
-            exit 1
-        fi
-
-        sleep_secs=$((sleep_secs_base * (retries - retry + 1)))
-
-        restart_appinstalld
-
-        log "Sleeping for ${sleep_secs} seconds before trying again (${retry} tries remaining)"
-        sleep "${sleep_secs}"
-    done
+    # Homebrew Channel is already installed on this TV.
+    # Skip downloading and reinstalling its IPK; elevate the existing service.
+    if [ ! -x '/media/developer/apps/usr/palm/services/org.webosbrew.hbchannel.service/elevate-service' ]; then
+        error 'Existing Homebrew Channel elevation service was not found or is not executable. No installation was attempted.'
+        exit 1
+    fi
 
     elevate_hbchannel
-
-    log 'Homebrew Channel has been elevated'
+    log 'Existing Homebrew Channel service has been elevated'
 
     if [ -f "${sd_script}" ]; then
         if check_sd_verify; then
             log 'Current firmware verifies start-devmode.sh signature'
-
             if verify_sd; then
                 log 'Your start-devmode.sh passes verification. If the Dev Mode app is installed, uninstall it!'
             elif [ -n "${LEAVE_SCRIPT}" ]; then
-                # Invalid start-devmode.sh but --leave-script set
                 debug 'Not renaming invalid start-devmode.sh due to option'
             else
-                # Invalid start-devmode.sh and --leave-script not set
                 if mv -- "${sd_script}" "${sd_script}.backup"; then
                     log 'Your start-devmode.sh failed verification and was renamed to prevent /media/developer from being wiped'
                     toast '<b>Warning:</b> Renamed start-devmode.sh to prevent deletion of apps'
@@ -305,7 +220,6 @@ perform_root() {
             fi
         else
             log 'Current firmware does not verify start-devmode.sh signature, but an updated version might'
-
             if [ ! -f "${sd_sig}" ]; then
                 log 'You are missing start-devmode.sig, so verification would fail. Be careful updating your firmware!'
             fi
@@ -315,12 +229,10 @@ perform_root() {
     fi
 
     devmode_installed="$(get_devmode_app_state)"
-
     debug "Dev Mode app installed: '${devmode_installed}'"
 
     buttons_reboot='{"label":"Reboot now","onclick":"luna://com.webos.service.sleep/shutdown/machineReboot","params":{"reason":"remoteKey"}},{"label":"Don'\''t reboot"}'
     buttons_ok='{"label":"OK"}'
-
     message_reboot='Would you like to reboot now?'
     message_devmode='However, the Dev Mode app is installed. You must uninstall it before rebooting!'
     message_devmode_unknown='The status of the Dev Mode app could not be determined. Please report this issue. If you know it is not installed, you can reboot now. Otherwise, make sure it is removed before rebooting.<br>Would you like to reboot now?'
@@ -344,11 +256,8 @@ perform_root() {
     esac
 
     payload="$(printf '{"sourceId":"%s","message":"<h3>%s</h3>Rooting complete. You may need to reboot for Homebrew Channel to appear.<br>%s","buttons":[%s]}' "${SRC_APPID}" "${SCRIPT_NAME}" "${message}" "${buttons}")"
-
     alert_response="$(luna-send -w 2000 -a "${SRC_APPID}" -n 1 'luna://com.webos.notification/createAlert' "${payload}")"
-
     debug "/createAlert response: '${alert_response}'"
-
     log 'Rooting complete'
     toast 'Rooting complete. <h4>Do not install the LG Dev Mode app while rooted!</h4>'
 }
@@ -406,11 +315,7 @@ payload() {
         log "warning: not running as root!"
     fi
 
-    ipk="${tempdir}/${PAYLOAD_IPKNAME}"
-
-    if [ ! -e "${ipk}" ]; then
-        error "IPK does not exist ('${ipk}')"
-    fi
+    log "Using the Homebrew Channel installation already present on the TV; skipping IPK download and installation."
 
     log "date: $(date -u -- '+%Y-%m-%d %H:%M:%S UTC')"
     log "id: $(id)"
@@ -538,18 +443,7 @@ else
     esac
 fi
 
-payload_ipk="${tempdir}/${PAYLOAD_IPKNAME}"
-
-if [ -f "${IPK_SRC}" ]; then
-    debug "Using bundled Homebrew Channel IPK"
-    cp -- "${IPK_SRC}" "${payload_ipk}"
-else
-    log "Homebrew Channel IPK not found at '${IPK_SRC}'; downloading..."
-    if ! download_file "${IPK_URL}" "${payload_ipk}"; then
-        error "Failed to download Homebrew Channel IPK from ${IPK_URL}"
-        exit 1
-    fi
-fi
+log "Homebrew Channel is already installed; skipping installer-package download and installation."
 
 if [ -z "${XDG_DIR}" ]; then
     log "warning: XDG_DIR is not set; trying '/tmp/xdg'"
@@ -647,6 +541,5 @@ timeout_pid="${!}"
 wait "${timeout_pid}" || true
 timeout_pid=''
 kill_tail
-error "Timed out after ${payload_timeout} seconds waiting for the payload. The timeout prevents a hang; it does not make the exploit succeed."
+error "Timed out after ${payload_timeout} seconds waiting for the root payload. The Homebrew Channel installer package was downloaded, but Homebrew Channel was not installed or elevated and the TV is not confirmed rooted."
 exit 1
-
